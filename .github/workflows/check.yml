@@ -1,0 +1,54 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      LUAU_VERSION: "0.743"
+      LUAU_LSP_VERSION: "1.70.1"
+      STYLUA_VERSION: "2.6.0"
+      # stencil-hq/tern-sdk commit whose plugins/tern.d.luau matches Tern 0.9.5.
+      TERN_SDK_REF: ccdb4b8266c638ed53736aa813d0a1dd2f81b1ec
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Luau, luau-lsp, StyLua and the Tern API types
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          cd "$bin"
+          curl -fsSL -o luau-ubuntu.zip "https://github.com/luau-lang/luau/releases/download/${LUAU_VERSION}/luau-ubuntu.zip"
+          curl -fsSL -o luau-lsp-linux-x86_64.zip "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"
+          curl -fsSL -o stylua-linux-x86_64.zip "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
+          curl -fsSL -o tern.d.luau "https://raw.githubusercontent.com/stencil-hq/tern-sdk/${TERN_SDK_REF}/plugins/tern.d.luau"
+          sha256sum -c - <<'EOF'
+          99d45afb4afaee00ba631c526c8e8c76c67b60f6f119953ce6409be6d6953663  luau-ubuntu.zip
+          1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567  luau-lsp-linux-x86_64.zip
+          a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895  stylua-linux-x86_64.zip
+          9de89a72134645d64ea6adf595691b04a24ab6aae3f9f90ecd89a0bb79c4e95e  tern.d.luau
+          EOF
+          unzip -oq luau-ubuntu.zip
+          unzip -oq luau-lsp-linux-x86_64.zip
+          unzip -oq stylua-linux-x86_64.zip
+          chmod +x luau luau-lsp stylua
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Format
+        run: stylua --check .
+
+      - name: Types
+        run: luau-lsp analyze --definitions="$RUNNER_TEMP/bin/tern.d.luau" host.luau lib/jobs.luau tests/jobs.test.luau
+
+      - name: Tests
+        run: luau tests/jobs.test.luau

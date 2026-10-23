@@ -1,0 +1,12 @@
+schema = 1
+id = "jobs"
+name = "Jobs"
+version = "0.1.0"
+description = "systemd --user timers and failed services on this host: status, next run, last-run logs, failure toasts."
+icon = "clock"
+host = "host.luau"
+
+[[blocks]]
+id = "list"
+title = "Jobs"
+icon = "clock"

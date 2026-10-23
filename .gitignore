@@ -1,0 +1,4 @@
+# `tern plugin types .` output; CI downloads a pinned copy.
+tern.d.luau
+# `tern shot` and `tern ctl shot` output.
+target/
