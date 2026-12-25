@@ -317,8 +317,9 @@ end
 -- stamp; a job that fails again later alerts again. A recovery alerts when a
 -- run that ended after the alerted failure succeeded, or when a service no
 -- timer starts is up again (a restarted daemon), so `systemctl reset-failed`
--- alone is quiet. A running job keeps its entry; a job that disappeared
--- drops it silently. Returns the alerts, the new map and whether it changed;
+-- alone is quiet. A running job keeps its entry, and so does a timer's job
+-- whose runs systemd forgot (a reboot); a job that disappeared drops it
+-- silently. Returns the alerts, the new map and whether it changed;
 -- `notified` itself is not modified.
 function jobs.transitions(list: { Job }, notified: { [string]: string }): ({ Alert }, { [string]: string }, boolean)
 	local alerts: { Alert } = {}
@@ -342,7 +343,9 @@ function jobs.transitions(list: { Job }, notified: { [string]: string }): ({ Ale
 	for unit, key in notified do
 		local job = present[unit]
 		local failed_at = tonumber(key)
-		if job == nil or job.kind == "ok" or job.kind == "never" then
+		if job and job.kind == "never" and job.timer and job.changed == nil then
+			continue
+		elseif job == nil or job.kind == "ok" or job.kind == "never" then
 			out[unit] = nil
 			changed = true
 			if job and job.kind == "ok" and job.exited and failed_at and job.exited > failed_at then

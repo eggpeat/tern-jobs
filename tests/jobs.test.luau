@@ -323,6 +323,23 @@ check("a later success recovers", #alerts, 1)
 check("recovery kind", alerts[1].kind, "recovered")
 check("recovery clears the entry", notified, {})
 
+-- systemd forgets past runs when the user manager restarts.
+local entry = { ["backup.service"] = tostring(NOW - 5) }
+local forgotten = job({ kind = "never" })
+forgotten.started, forgotten.exited, forgotten.changed = nil, nil, nil
+alerts, notified, changed = jobs.transitions({ forgotten }, entry)
+check("a reboot is quiet", #alerts, 0)
+check("a reboot keeps a timer job's failure", notified, entry)
+check("a reboot changes nothing", changed, false)
+alerts = jobs.transitions({ recovered }, notified)
+check("a success after a reboot recovers", #alerts, 1)
+-- No process ran before the failure (a dependency failed), then reset-failed.
+local unstarted = job({ kind = "never", changed = NOW - 5 })
+unstarted.started, unstarted.exited = nil, nil
+alerts, notified = jobs.transitions({ unstarted }, entry)
+check("reset-failed without a run is quiet", #alerts, 0)
+check("reset-failed without a run clears the entry", notified, {})
+
 alerts, notified, changed = jobs.transitions({}, { ["gone.service"] = "5" })
 check("a vanished unit is dropped quietly", #alerts, 0)
 check("a vanished unit is dropped", notified, {})
