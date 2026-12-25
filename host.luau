@@ -68,6 +68,8 @@ type State = {
 	since: number,
 	cursor: string?,
 	log: Log?,
+	-- The log journalctl is reading, shown or not.
+	reading: Log?,
 	confirm: { unit: string, at: number }?,
 	note: Note?,
 }
@@ -316,14 +318,27 @@ local function selected(state: State): (Job?, number)
 end
 
 -- The selected unit's journal: its last run where journalctl knows
--- `--invocation` (systemd 257+), else its most recent lines.
+-- `--invocation` (systemd 257+), else its most recent lines. A read of the
+-- same unit still in flight is reused, so a held key can't pile them up.
 local function load_log(state: State, unit: string)
 	if not jobs.valid_unit(unit) then
 		state.log = nil
 		return
 	end
+	local reading = state.reading
+	if reading and reading.unit == unit then
+		state.log = reading
+		return
+	end
 	local log: Log = { unit = unit, text = nil, clipped = false, loading = true, problem = nil, all_runs = false }
 	state.log = log
+	state.reading = log
+	local function done()
+		log.loading = false
+		if state.reading == log then
+			state.reading = nil
+		end
+	end
 	local function query(last_run_only: boolean)
 		local argv = { JOURNALCTL, "--user", "--unit=" .. unit }
 		if last_run_only then
@@ -334,13 +349,13 @@ local function load_log(state: State, unit: string)
 		end
 		local err = run(argv, function(result)
 			if not alive(state) or state.log ~= log then
-				return
+				return done()
 			end
 			if result.status ~= 0 and last_run_only and jobs.unknown_option(result.stderr) then
 				log.all_runs = true
 				return query(false)
 			end
-			log.loading = false
+			done()
 			if result.status ~= 0 then
 				log.problem = jobs.first_lines(result.stderr, 3)
 				if log.problem == "" then
@@ -352,7 +367,7 @@ local function load_log(state: State, unit: string)
 			state.cx:render()
 		end)
 		if err then
-			log.loading = false
+			done()
 			log.problem = err
 		end
 	end
@@ -607,6 +622,7 @@ tern.block.define("list", {
 			since = tern.now(),
 			cursor = if type(saved) == "table" and type(saved.cursor) == "string" then saved.cursor else nil,
 			log = nil,
+			reading = nil,
 			confirm = nil,
 			note = nil,
 		}
