@@ -1,8 +1,9 @@
 --!strict
 -- The `list` block: every systemd --user timer on this host with the service
--- it runs, plus any user service in the failed state. One poller serves every
--- open block: it reads systemd once a minute (every 15 s while a job runs),
--- toasts when a job newly fails or recovers, and stops when no block is open.
+-- it runs, plus any user service that failed or keeps crashing. One poller
+-- serves every open block: it reads systemd once a minute (every 15 s while a
+-- job runs), toasts when a job newly fails or recovers, and stops when no
+-- block is open.
 --
 -- Toasts need an open Jobs block: a host plugin can only toast through a
 -- block's cx. The session daemon keeps the block, and its poller, running
@@ -167,8 +168,8 @@ local function notify(list: { Job })
 	if target == nil then
 		return
 	end
-	local alerts, updated, changed = jobs.transitions(list, stored_notified())
 	local now = os.time()
+	local alerts, updated, changed = jobs.transitions(list, stored_notified(), now)
 	for _, alert in alerts do
 		local text, sub = jobs.alert_text(alert, now)
 		target.cx:toast(if alert.kind == "failed" then "error" else "success", text, sub)
@@ -208,7 +209,7 @@ local function finish(list: { Job }?, problem: Problem?)
 	schedule()
 end
 
-local function read_show(units: { string }, timers: { [string]: jobs.TimerInfo })
+local function read_show(units: { string }, timers: { [string]: jobs.TimerInfo }, watch: { [string]: string })
 	local argv =
 		{ SYSTEMCTL, "--user", "show", "--timestamp=unix", "--no-pager", "--property=" .. jobs.SHOW_PROPS, "--" }
 	for _, u in units do
@@ -218,7 +219,7 @@ local function read_show(units: { string }, timers: { [string]: jobs.TimerInfo }
 		if result.status ~= 0 then
 			return finish(nil, failure("systemctl show", result))
 		end
-		finish(jobs.build(units, timers, jobs.parse_show(result.stdout)), nil)
+		finish(jobs.build(units, timers, jobs.parse_show(result.stdout), watch), nil)
 	end)
 	if err then
 		finish(nil, spawn_problem(err))
@@ -232,7 +233,7 @@ local function read_failed(timer_list: any)
 		"list-units",
 		"--all",
 		"--type=service",
-		"--state=failed",
+		"--state=failed,auto-restart,auto-restart-queued",
 		"--output=json",
 		"--no-pager",
 	}
@@ -247,18 +248,20 @@ local function read_failed(timer_list: any)
 				detail = jobs.first_lines(result.stdout, 4),
 			})
 		end
-		local units, timers = jobs.collect(timer_list, failed_list, stored_notified())
+		local watch = stored_notified()
+		local units, timers = jobs.collect(timer_list, failed_list, watch)
 		if #units == 0 then
 			return finish({}, nil)
 		end
-		read_show(units, timers)
+		read_show(units, timers, watch)
 	end)
 	if err then
 		finish(nil, spawn_problem(err))
 	end
 end
 
--- Reads timers, then failed services, then the properties of every job.
+-- Reads timers, then failed and restarting services, then the properties of
+-- every job.
 local function refresh()
 	if model.loading or #open_blocks() == 0 then
 		return

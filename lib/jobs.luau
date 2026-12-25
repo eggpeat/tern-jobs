@@ -17,12 +17,16 @@ export type Job = {
 	kind: Kind,
 	-- systemd's `ActiveState`: `active`, `activating`, `failed`, …
 	active: string,
+	-- systemd's `SubState`: `running`, `dead`, `auto-restart`, …
+	sub: string,
 	-- systemd's `Result` of the last run (`success`, `exit-code`, `signal`, …).
 	result: string,
 	-- `ExecMainCode`: 1 exited, 2 killed, 3 dumped core.
 	code: number?,
 	-- `ExecMainStatus`: the exit status, or the signal when killed.
 	status: number?,
+	-- `NRestarts`: automatic restarts since the service was last started.
+	restarts: number,
 	started: number?,
 	exited: number?,
 	-- When the unit last became inactive or failed.
@@ -47,7 +51,11 @@ jobs.SHOW_PROPS = table.concat({
 	"ExecMainStartTimestamp",
 	"ExecMainExitTimestamp",
 	"InactiveEnterTimestamp",
+	"NRestarts",
 }, ",")
+
+-- How long a service systemd restarted must stay up to count as recovered.
+jobs.SETTLED_S = 300
 
 -- Whether `unit` is a well-formed systemd unit name this plugin may pass to
 -- systemctl or journalctl: systemd's character set, a type suffix, at most
@@ -167,9 +175,19 @@ function jobs.parse_show(text: string): { [string]: { [string]: string } }
 	return units
 end
 
-function jobs.kind_of(active: string, sub: string, exited: number?): Kind
+-- Whether `sub` is one of the states of a service that ended and that systemd
+-- is about to restart: `auto-restart`, `failed-before-auto-restart`, …
+local function auto_restarting(sub: string): boolean
+	return string.find(sub, "auto-restart", 1, true) ~= nil
+end
+
+-- A service waiting for its automatic restart isn't running: its last run
+-- failed or ended well.
+function jobs.kind_of(active: string, sub: string, result: string, exited: number?): Kind
 	if active == "failed" then
 		return "failed"
+	elseif auto_restarting(sub) then
+		return if result == "success" then "ok" else "failed"
 	elseif active == "activating" or active == "deactivating" or active == "reloading" then
 		return "running"
 	elseif active == "active" and sub == "running" then
@@ -212,11 +230,11 @@ function jobs.last_run(job: Job, now: number): string
 end
 
 -- The units to show from `list-timers` and failed `list-units` JSON: every
--- service a timer activates, every failed service no timer covers, then each
--- unit in `watch` (the failures already toasted) not listed yet, so a failed
--- service that leaves the failed state stays in view until it resolves.
--- A service several timers activate gets the one that elapses first.
--- Malformed entries and invalid unit names are skipped.
+-- service a timer activates, every failed or automatically restarting service
+-- no timer covers, then each unit in `watch` (the failures already toasted)
+-- not listed yet, so a failed service that leaves the failed state stays in
+-- view until it resolves. A service several timers activate gets the one that
+-- elapses first. Malformed entries and invalid unit names are skipped.
 function jobs.collect(timer_list: any, failed_list: any, watch: any): ({ string }, { [string]: TimerInfo })
 	local units: { string } = {}
 	local timers: { [string]: TimerInfo } = {}
@@ -270,16 +288,22 @@ local RANK: { [Kind]: number } = { failed = 1, running = 2, ok = 3, never = 3 }
 
 -- Jobs from the units, their timers and `parse_show` properties: failed
 -- first, then running, then by next run (unscheduled last), then by name.
+-- A service no timer starts is left out unless it failed or is in `watch`.
 function jobs.build(
 	units: { string },
 	timers: { [string]: TimerInfo },
-	shown: { [string]: { [string]: string } }
+	shown: { [string]: { [string]: string } },
+	watch: { [string]: string }
 ): { Job }
 	local list: { Job } = {}
 	for _, unit in units do
 		local p: { [string]: string } = shown[unit] or {}
 		local t = timers[unit]
 		local exited = jobs.stamp(p.ExecMainExitTimestamp)
+		local kind: Kind = jobs.kind_of(p.ActiveState or "", p.SubState or "", p.Result or "", exited)
+		if t == nil and kind ~= "failed" and watch[unit] == nil then
+			continue
+		end
 		local name = string.gsub(unit, "%.service$", "")
 		local key = jobs.node_key(unit)
 		table.insert(list, {
@@ -288,11 +312,13 @@ function jobs.build(
 			key = key,
 			timer = if t then t.timer else nil,
 			description = p.Description or "",
-			kind = jobs.kind_of(p.ActiveState or "", p.SubState or "", exited),
+			kind = kind,
 			active = p.ActiveState or "",
+			sub = p.SubState or "",
 			result = p.Result or "",
 			code = tonumber(p.ExecMainCode or ""),
 			status = tonumber(p.ExecMainStatus or ""),
+			restarts = tonumber(p.NRestarts or "") or 0,
 			started = jobs.stamp(p.ExecMainStartTimestamp),
 			exited = exited,
 			changed = jobs.stamp(p.InactiveEnterTimestamp),
@@ -326,16 +352,24 @@ function jobs.ran_between(before: { Job }, after: { Job }, unit: string): boolea
 	return false
 end
 
+-- Marks a `notified` stamp as a crash loop's.
+local LOOP = "loop:"
+
 -- Which alerts the new `list` raises against `notified` (unit -> the stamp of
 -- the failure already alerted). Each failure alerts once, keyed by its exit
--- stamp; a job that fails again later alerts again. A recovery alerts when a
--- run that ended after the alerted failure succeeded, or when a service no
--- timer starts is up again (a restarted daemon), so `systemctl reset-failed`
--- alone is quiet. A running job keeps its entry, and so does a timer's job
--- whose runs systemd forgot (a reboot); a job that disappeared drops it
--- silently. Returns the alerts, the new map and whether it changed;
--- `notified` itself is not modified.
-function jobs.transitions(list: { Job }, notified: { [string]: string }): ({ Alert }, { [string]: string }, boolean)
+-- stamp; a job that fails again later alerts again. A crash loop alerts once:
+-- its further crashes only update the stamp, and it recovers once the service
+-- stayed up for `SETTLED_S`. A recovery alerts when a run that ended after the
+-- alerted failure succeeded, or when a service no timer starts is up again (a
+-- restarted daemon), so `systemctl reset-failed` alone is quiet. A running job
+-- keeps its entry, and so does a timer's job whose runs systemd forgot (a
+-- reboot); a job that disappeared drops it silently. Returns the alerts, the
+-- new map and whether it changed; `notified` itself is not modified.
+function jobs.transitions(
+	list: { Job },
+	notified: { [string]: string },
+	now: number
+): ({ Alert }, { [string]: string }, boolean)
 	local alerts: { Alert } = {}
 	local out: { [string]: string } = {}
 	for unit, key in notified do
@@ -346,26 +380,44 @@ function jobs.transitions(list: { Job }, notified: { [string]: string }): ({ Ale
 	for _, job in list do
 		present[job.unit] = job
 		if job.kind == "failed" then
-			local key = tostring(job.exited or job.changed or 0)
-			if out[job.unit] ~= key then
+			local stamp = tostring(job.exited or job.changed or 0)
+			local looping = auto_restarting(job.sub)
+			local key = if looping then LOOP .. stamp else stamp
+			local prev = out[job.unit]
+			if prev ~= key then
 				out[job.unit] = key
 				changed = true
-				table.insert(alerts, { kind = "failed", job = job })
+				local in_loop = prev ~= nil and string.sub(prev, 1, #LOOP) == LOOP
+				if prev ~= stamp and not (in_loop and (looping or job.restarts > 0)) then
+					table.insert(alerts, { kind = "failed", job = job })
+				end
 			end
 		end
 	end
 	for unit, key in notified do
 		local job = present[unit]
-		local failed_at = tonumber(key)
+		local failed_at = tonumber((string.gsub(key, "^" .. LOOP, "")))
 		if job and job.kind == "never" and job.timer and job.changed == nil then
 			continue
 		elseif job == nil or job.kind == "ok" or job.kind == "never" then
 			out[unit] = nil
 			changed = true
-			if job and job.kind == "ok" and job.exited and failed_at and job.exited > failed_at then
+			if
+				job
+				and job.kind == "ok"
+				and job.result == "success"
+				and job.exited
+				and failed_at
+				and job.exited > failed_at
+			then
 				table.insert(alerts, { kind = "recovered", job = job })
 			end
-		elseif job.kind == "running" and job.timer == nil and job.active == "active" then
+		elseif
+			job.kind == "running"
+			and job.timer == nil
+			and job.active == "active"
+			and (job.restarts == 0 or job.started == nil or now - job.started >= jobs.SETTLED_S)
+		then
 			out[unit] = nil
 			changed = true
 			if job.started and failed_at and job.started > failed_at then

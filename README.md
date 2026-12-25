@@ -1,6 +1,6 @@
 # Jobs for Tern
 
-A [Tern](https://stencil.so/tern) plugin that watches the systemd user timers on the machine your panes run on. It lists every `systemctl --user` timer with the service it starts, plus any user service that has failed, and toasts when a job fails or recovers.
+A [Tern](https://stencil.so/tern) plugin that watches the systemd user timers on the machine your panes run on. It lists every `systemctl --user` timer with the service it starts, plus any user service that has failed or keeps crashing, and toasts when a job fails or recovers.
 
 - **Jobs block**: one row per job with its last result (`exit 3 · 8h ago`, `running 2m`, `ok · 40s ago`) and its next run. Failed jobs sort first, then running ones, then by next run.
 - **Details**: the selected job's description, last start, run time, result, next run and timer.
@@ -41,7 +41,7 @@ The list refreshes every minute, and every 15 seconds while a job is running.
 
 ### Toasts need an open Jobs block
 
-A Tern host plugin can only toast through one of its blocks, so failure and recovery toasts arrive while at least one Jobs block is open. Tern's session daemon keeps the block and its polling running while no window shows it, so a Jobs block left in a tab keeps watching. Each failure toasts once, keyed by its exit time, and the record survives restarts. A recovery toasts when a run that ended after the failure succeeds, or, for a service no timer starts, when it is running again (a restarted daemon). `systemctl --user reset-failed` alone stays quiet. A failed service stays in the list until one of these happens, even after it leaves systemd's failed state. One gap: systemd unloads a service no timer starts as soon as it finishes successfully (unless it sets `RemainAfterExit=yes`), so such a one-shot job leaves the list without a recovery toast.
+A Tern host plugin can only toast through one of its blocks, so failure and recovery toasts arrive while at least one Jobs block is open. Tern's session daemon keeps the block and its polling running while no window shows it, so a Jobs block left in a tab keeps watching. Each failure toasts once, keyed by its exit time, and the record survives restarts. A service that systemd restarts after each crash (`Restart=`) counts as failed while it waits for the next restart, and toasts once for the whole crash loop; it recovers once it has stayed up for 5 minutes. A recovery toasts when a run that ended after the failure succeeds, or, for a service no timer starts, when it is running again (a restarted daemon). `systemctl --user reset-failed` alone stays quiet. A failed service stays in the list until one of these happens, even after it leaves systemd's failed state. One gap: systemd unloads a service no timer starts as soon as it finishes successfully (unless it sets `RemainAfterExit=yes`), so such a one-shot job leaves the list without a recovery toast.
 
 ## What it runs
 
@@ -50,7 +50,7 @@ Every command is started as an argument vector, never through a shell, with a 20
 | When | Command |
 | --- | --- |
 | Each refresh | `systemctl --user list-timers --all --output=json --no-pager` |
-| Each refresh | `systemctl --user list-units --all --type=service --state=failed --output=json --no-pager` |
+| Each refresh | `systemctl --user list-units --all --type=service --state=failed,auto-restart,auto-restart-queued --output=json --no-pager` |
 | Each refresh | `systemctl --user show --timestamp=unix --no-pager --property=… -- <units>`, for the listed units plus failures already toasted |
 | Enter, `r` with a log open, or a new run of its job | `journalctl --user --unit=<unit> --invocation=0 --lines=80 --no-pager --no-hostname --output=short-iso` (the log view keeps the last 64 KB) |
 | `s`, then `y` | `systemctl --user start --no-block -- <unit>` |
