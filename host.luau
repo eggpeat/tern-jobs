@@ -7,7 +7,8 @@
 --
 -- Toasts need an open Jobs block: a host plugin can only toast through a
 -- block's cx. The session daemon keeps the block, and its poller, running
--- while no window shows it.
+-- while no window shows it. A toast raised with no window attached is lost,
+-- so each block's status also says `error` until every failure resolved.
 --
 -- Keys: ↑/↓ (or k/j) move, Home/End jump, Enter (or l) shows or hides the
 -- selected job's last-run log, s then y starts the job now, r refreshes, Esc
@@ -48,6 +49,9 @@ type Model = {
 	fetched: number?,
 	loading: boolean,
 	problem: Problem?,
+	-- The unresolved failures' status line, "" without any; nil before the
+	-- first poll.
+	failing: string?,
 	timer: TimerHandle?,
 	-- When the pending poll fires, in `tern.now()` milliseconds.
 	due: number,
@@ -73,9 +77,11 @@ type State = {
 	reading: Log?,
 	confirm: { unit: string, at: number }?,
 	note: Note?,
+	-- The `model.failing` this block's status last said.
+	status: string?,
 }
 
-local model: Model = { jobs = nil, fetched = nil, loading = false, problem = nil, timer = nil, due = 0 }
+local model: Model = { jobs = nil, fetched = nil, loading = false, problem = nil, failing = nil, timer = nil, due = 0 }
 local blocks: { [number]: State } = {}
 
 local function job_list(): { Job }
@@ -160,11 +166,25 @@ local function stored_notified(): { [string]: string }
 	return if ok and type(stored) == "table" then stored else {}
 end
 
--- Toasts each new failure and recovery through the oldest open block. With
--- no block left to toast through, nothing is recorded, so the next poll
--- after a block opens raises the same alerts.
+local function show_status(state: State)
+	local failing = model.failing
+	if failing == nil or failing == state.status then
+		return
+	end
+	state.status = failing
+	if failing == "" then
+		state.cx:status(nil)
+	else
+		state.cx:status("error", { msg = failing })
+	end
+end
+
+-- Toasts each new failure and recovery through the oldest open block, and
+-- sets every block's status. With no block left to toast through, nothing is
+-- recorded, so the next poll after a block opens raises the same alerts.
 local function notify(list: { Job })
-	local target = open_blocks()[1]
+	local open = open_blocks()
+	local target = open[1]
 	if target == nil then
 		return
 	end
@@ -176,6 +196,10 @@ local function notify(list: { Job })
 	end
 	if changed then
 		pcall(tern.kv.set, NOTIFIED, updated)
+	end
+	model.failing = jobs.failing(updated) or ""
+	for _, state in open do
+		show_status(state)
 	end
 end
 
@@ -654,8 +678,10 @@ tern.block.define("list", {
 			reading = nil,
 			confirm = nil,
 			note = nil,
+			status = nil,
 		}
 		blocks[cx.pane] = state
+		show_status(state)
 		if type(saved) == "table" and type(saved.log) == "string" then
 			load_log(state, saved.log)
 		end

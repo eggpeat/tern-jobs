@@ -428,6 +428,20 @@ function jobs.transitions(
 	return alerts, out, changed
 end
 
+-- What the block's status says while failures in `notified` are unresolved:
+-- `backup failed`, `2 jobs failed`; nil without any.
+function jobs.failing(notified: { [string]: string }): string?
+	local count, unit = 0, ""
+	for u in notified do
+		count += 1
+		unit = u
+	end
+	if count == 0 then
+		return nil
+	end
+	return if count == 1 then string.gsub(unit, "%.service$", "") .. " failed" else count .. " jobs failed"
+end
+
 -- A toast's text and secondary line for `alert`.
 function jobs.alert_text(alert: Alert, now: number): (string, string)
 	local job = alert.job

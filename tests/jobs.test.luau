@@ -453,6 +453,10 @@ check("recovery toast", { text, sub }, { "backup recovered", "ran in 18m · " ..
 text, sub = jobs.alert_text({ kind = "recovered", job = up }, NOW)
 check("running-again toast", { text, sub }, { "backup recovered", "running again · " .. jobs.clock(NOW - 2, NOW) })
 
+check("failing none", jobs.failing({}), nil)
+check("failing one", jobs.failing({ ["sync@home.service"] = "loop:5" }), "sync@home failed")
+check("failing several", jobs.failing({ ["backup.service"] = "5", ["web.service"] = "6" }), "2 jobs failed")
+
 check("title loading", jobs.title(nil), "Jobs")
 check("title failed", jobs.title({ failed, rerun }), "Jobs · 1 failed")
 check("title running", jobs.title({ rerun, reset }), "Jobs · 1 running")
