@@ -312,6 +312,20 @@ function jobs.build(
 	return list
 end
 
+-- Whether a run of `unit` started or ended between two polls that list it.
+function jobs.ran_between(before: { Job }, after: { Job }, unit: string): boolean
+	for _, old in before do
+		if old.unit == unit then
+			for _, new in after do
+				if new.unit == unit then
+					return new.started ~= old.started or new.exited ~= old.exited
+				end
+			end
+		end
+	end
+	return false
+end
+
 -- Which alerts the new `list` raises against `notified` (unit -> the stamp of
 -- the failure already alerted). Each failure alerts once, keyed by its exit
 -- stamp; a job that fails again later alerts again. A recovery alerts when a

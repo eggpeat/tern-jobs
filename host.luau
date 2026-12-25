@@ -179,10 +179,24 @@ local function notify(list: { Job })
 end
 
 local schedule: () -> ()
+local load_log: (state: State, unit: string) -> ()
+
+-- Reads each open log again when its job ran since the list `before`.
+local function refresh_logs(before: { Job }, list: { Job })
+	for _, state in open_blocks() do
+		local log = state.log
+		if log and jobs.ran_between(before, list, log.unit) then
+			-- A read in flight may have missed the new run.
+			state.reading = nil
+			load_log(state, log.unit)
+		end
+	end
+end
 
 local function finish(list: { Job }?, problem: Problem?)
 	model.loading = false
 	if list then
+		refresh_logs(job_list(), list)
 		model.jobs = list
 		model.fetched = os.time()
 		model.problem = nil
@@ -320,7 +334,7 @@ end
 -- The selected unit's journal: its last run where journalctl knows
 -- `--invocation` (systemd 257+), else its most recent lines. A read of the
 -- same unit still in flight is reused, so a held key can't pile them up.
-local function load_log(state: State, unit: string)
+load_log = function(state: State, unit: string)
 	if not jobs.valid_unit(unit) then
 		state.log = nil
 		return

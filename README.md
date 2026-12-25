@@ -4,7 +4,7 @@ A [Tern](https://stencil.so/tern) plugin that watches the systemd user timers on
 
 - **Jobs block**: one row per job with its last result (`exit 3 · 8h ago`, `running 2m`, `ok · 40s ago`) and its next run. Failed jobs sort first, then running ones, then by next run.
 - **Details**: the selected job's description, last start, run time, result, next run and timer.
-- **Last-run log**: Enter shows the journal of the selected job's most recent run.
+- **Last-run log**: Enter shows the journal of the selected job's most recent run. An open log is read again when its job starts or ends a run.
 - **Run now**: `s` twice starts the selected job.
 - **Toasts**: once per failure, and again when a job that failed later succeeds. The block's title counts failed or running jobs (`Jobs · 1 failed`).
 
@@ -52,7 +52,7 @@ Every command is started as an argument vector, never through a shell, with a 20
 | Each refresh | `systemctl --user list-timers --all --output=json --no-pager` |
 | Each refresh | `systemctl --user list-units --all --type=service --state=failed --output=json --no-pager` |
 | Each refresh | `systemctl --user show --timestamp=unix --no-pager --property=… -- <units>`, for the listed units plus failures already toasted |
-| Enter | `journalctl --user --unit=<unit> --invocation=0 --lines=80 --no-pager --no-hostname --output=short-iso` (the log view keeps the last 64 KB) |
+| Enter, `r` with a log open, or a new run of its job | `journalctl --user --unit=<unit> --invocation=0 --lines=80 --no-pager --no-hostname --output=short-iso` (the log view keeps the last 64 KB) |
 | `s` twice | `systemctl --user start --no-block -- <unit>` |
 
 Unit names come from systemd's own output, or from the plugin's own `notified` record, and are checked against systemd's unit-name character set (no leading `-`) before they reach a command line. The plugin makes no network requests. The only thing it writes is `notified` in its Tern key/value store (`plugin-data/jobs/kv.json`): the unit names of failed jobs and the exit times already toasted. Like any Tern block, the Jobs block's saved state (the selected unit and the unit whose log is open) is kept with the pane by Tern's session daemon.

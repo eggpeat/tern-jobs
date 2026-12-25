@@ -275,6 +275,18 @@ check("build exit stamp", built[1].exited, 100)
 check("build signal", jobs.outcome(built[2]), "signal 9")
 check("build missing show block", jobs.build({ "z.service" }, {}, {})[1].kind, "never")
 
+-- ran_between -------------------------------------------------------------------
+
+local idle = job({})
+local begun = job({ kind = "running", active = "active", started = NOW })
+begun.exited = nil
+local ended = job({ started = NOW, exited = NOW + 5 })
+check("ran_between nothing new", jobs.ran_between({ idle }, { job({ next = NOW + 9 }) }, "backup.service"), false)
+check("ran_between a run started", jobs.ran_between({ idle }, { begun }, "backup.service"), true)
+check("ran_between a run ended", jobs.ran_between({ begun }, { ended }, "backup.service"), true)
+check("ran_between another unit", jobs.ran_between({ idle }, { begun }, "web.service"), false)
+check("ran_between newly listed", jobs.ran_between({}, { begun }, "backup.service"), false)
+
 -- transitions -----------------------------------------------------------------
 
 local failed = job({ kind = "failed", result = "exit-code", status = 3, exited = NOW - 40 })
