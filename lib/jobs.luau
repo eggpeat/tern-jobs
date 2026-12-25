@@ -66,15 +66,15 @@ function jobs.node_key(unit: string): string
 	)
 end
 
--- The last `max` bytes of `text`, starting at a line (or, for one long line,
--- a character) boundary, and whether anything was cut.
+-- The last `max` bytes of `text`, starting at a line (or, when the last line
+-- alone is longer, a character) boundary, and whether anything was cut.
 function jobs.tail(text: string, max: number): (string, boolean)
 	if #text <= max then
 		return text, false
 	end
 	local cut = string.sub(text, -max)
 	local nl = string.find(cut, "\n", 1, true)
-	if nl then
+	if nl and nl < #cut then
 		cut = string.sub(cut, nl + 1)
 	else
 		cut = string.gsub(cut, "^[\128-\191]+", "")

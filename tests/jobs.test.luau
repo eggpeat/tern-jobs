@@ -141,6 +141,7 @@ end
 check("tail short", tail("abc", 10), pair("abc", false))
 check("tail at a line", tail("line1\nline2\nline3", 8), pair("line3", true))
 check("tail at a character", tail(string.rep("é", 10), 5), pair("éé", true))
+check("tail of one long last line", tail("line1\n" .. string.rep("x", 20) .. "\n", 8), pair("xxxxxxx\n", true))
 
 -- stamps ----------------------------------------------------------------------
 
