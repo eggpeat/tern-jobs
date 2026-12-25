@@ -1,15 +1,17 @@
 --!strict
 -- The `list` block: every systemd --user timer on this host with the service
--- it runs, plus any user service in the failed state. One poller serves every
--- open block: it reads systemd once a minute (every 15 s while a job runs),
--- toasts when a job newly fails or recovers, and stops when no block is open.
+-- it runs, plus any user service that failed or keeps crashing. One poller
+-- serves every open block: it reads systemd once a minute (every 15 s while a
+-- job runs), toasts when a job newly fails or recovers, and stops when no
+-- block is open.
 --
 -- Toasts need an open Jobs block: a host plugin can only toast through a
 -- block's cx. The session daemon keeps the block, and its poller, running
--- while no window shows it.
+-- while no window shows it. A toast raised with no window attached is lost,
+-- so each block's status also says `error` until every failure resolved.
 --
 -- Keys: ↑/↓ (or k/j) move, Home/End jump, Enter (or l) shows or hides the
--- selected job's last-run log, s twice starts the job now, r refreshes, Esc
+-- selected job's last-run log, s then y starts the job now, r refreshes, Esc
 -- closes the log.
 --
 -- Everything runs as argv (no shell): `systemctl --user` list-timers,
@@ -47,6 +49,9 @@ type Model = {
 	fetched: number?,
 	loading: boolean,
 	problem: Problem?,
+	-- The unresolved failures' status line, "" without any; nil before the
+	-- first poll.
+	failing: string?,
 	timer: TimerHandle?,
 	-- When the pending poll fires, in `tern.now()` milliseconds.
 	due: number,
@@ -68,11 +73,15 @@ type State = {
 	since: number,
 	cursor: string?,
 	log: Log?,
+	-- The log journalctl is reading, shown or not.
+	reading: Log?,
 	confirm: { unit: string, at: number }?,
 	note: Note?,
+	-- The `model.failing` this block's status last said.
+	status: string?,
 }
 
-local model: Model = { jobs = nil, fetched = nil, loading = false, problem = nil, timer = nil, due = 0 }
+local model: Model = { jobs = nil, fetched = nil, loading = false, problem = nil, failing = nil, timer = nil, due = 0 }
 local blocks: { [number]: State } = {}
 
 local function job_list(): { Job }
@@ -157,16 +166,30 @@ local function stored_notified(): { [string]: string }
 	return if ok and type(stored) == "table" then stored else {}
 end
 
--- Toasts each new failure and recovery through the oldest open block. With
--- no block left to toast through, nothing is recorded, so the next poll
--- after a block opens raises the same alerts.
+local function show_status(state: State)
+	local failing = model.failing
+	if failing == nil or failing == state.status then
+		return
+	end
+	state.status = failing
+	if failing == "" then
+		state.cx:status(nil)
+	else
+		state.cx:status("error", { msg = failing })
+	end
+end
+
+-- Toasts each new failure and recovery through the oldest open block, and
+-- sets every block's status. With no block left to toast through, nothing is
+-- recorded, so the next poll after a block opens raises the same alerts.
 local function notify(list: { Job })
-	local target = open_blocks()[1]
+	local open = open_blocks()
+	local target = open[1]
 	if target == nil then
 		return
 	end
-	local alerts, updated, changed = jobs.transitions(list, stored_notified())
 	local now = os.time()
+	local alerts, updated, changed = jobs.transitions(list, stored_notified(), now)
 	for _, alert in alerts do
 		local text, sub = jobs.alert_text(alert, now)
 		target.cx:toast(if alert.kind == "failed" then "error" else "success", text, sub)
@@ -174,13 +197,31 @@ local function notify(list: { Job })
 	if changed then
 		pcall(tern.kv.set, NOTIFIED, updated)
 	end
+	model.failing = jobs.failing(updated) or ""
+	for _, state in open do
+		show_status(state)
+	end
 end
 
 local schedule: () -> ()
+local load_log: (state: State, unit: string) -> ()
+
+-- Reads each open log again when its job ran since the list `before`.
+local function refresh_logs(before: { Job }, list: { Job })
+	for _, state in open_blocks() do
+		local log = state.log
+		if log and jobs.ran_between(before, list, log.unit) then
+			-- A read in flight may have missed the new run.
+			state.reading = nil
+			load_log(state, log.unit)
+		end
+	end
+end
 
 local function finish(list: { Job }?, problem: Problem?)
 	model.loading = false
 	if list then
+		refresh_logs(job_list(), list)
 		model.jobs = list
 		model.fetched = os.time()
 		model.problem = nil
@@ -192,7 +233,7 @@ local function finish(list: { Job }?, problem: Problem?)
 	schedule()
 end
 
-local function read_show(units: { string }, timers: { [string]: jobs.TimerInfo })
+local function read_show(units: { string }, timers: { [string]: jobs.TimerInfo }, watch: { [string]: string })
 	local argv =
 		{ SYSTEMCTL, "--user", "show", "--timestamp=unix", "--no-pager", "--property=" .. jobs.SHOW_PROPS, "--" }
 	for _, u in units do
@@ -202,7 +243,7 @@ local function read_show(units: { string }, timers: { [string]: jobs.TimerInfo }
 		if result.status ~= 0 then
 			return finish(nil, failure("systemctl show", result))
 		end
-		finish(jobs.build(units, timers, jobs.parse_show(result.stdout)), nil)
+		finish(jobs.build(units, timers, jobs.parse_show(result.stdout), watch), nil)
 	end)
 	if err then
 		finish(nil, spawn_problem(err))
@@ -216,7 +257,7 @@ local function read_failed(timer_list: any)
 		"list-units",
 		"--all",
 		"--type=service",
-		"--state=failed",
+		"--state=failed,auto-restart,auto-restart-queued",
 		"--output=json",
 		"--no-pager",
 	}
@@ -231,18 +272,20 @@ local function read_failed(timer_list: any)
 				detail = jobs.first_lines(result.stdout, 4),
 			})
 		end
-		local units, timers = jobs.collect(timer_list, failed_list, stored_notified())
+		local watch = stored_notified()
+		local units, timers = jobs.collect(timer_list, failed_list, watch)
 		if #units == 0 then
 			return finish({}, nil)
 		end
-		read_show(units, timers)
+		read_show(units, timers, watch)
 	end)
 	if err then
 		finish(nil, spawn_problem(err))
 	end
 end
 
--- Reads timers, then failed services, then the properties of every job.
+-- Reads timers, then failed and restarting services, then the properties of
+-- every job.
 local function refresh()
 	if model.loading or #open_blocks() == 0 then
 		return
@@ -316,14 +359,27 @@ local function selected(state: State): (Job?, number)
 end
 
 -- The selected unit's journal: its last run where journalctl knows
--- `--invocation` (systemd 257+), else its most recent lines.
-local function load_log(state: State, unit: string)
+-- `--invocation` (systemd 257+), else its most recent lines. A read of the
+-- same unit still in flight is reused, so a held key can't pile them up.
+load_log = function(state: State, unit: string)
 	if not jobs.valid_unit(unit) then
 		state.log = nil
 		return
 	end
+	local reading = state.reading
+	if reading and reading.unit == unit then
+		state.log = reading
+		return
+	end
 	local log: Log = { unit = unit, text = nil, clipped = false, loading = true, problem = nil, all_runs = false }
 	state.log = log
+	state.reading = log
+	local function done()
+		log.loading = false
+		if state.reading == log then
+			state.reading = nil
+		end
+	end
 	local function query(last_run_only: boolean)
 		local argv = { JOURNALCTL, "--user", "--unit=" .. unit }
 		if last_run_only then
@@ -334,13 +390,13 @@ local function load_log(state: State, unit: string)
 		end
 		local err = run(argv, function(result)
 			if not alive(state) or state.log ~= log then
-				return
+				return done()
 			end
 			if result.status ~= 0 and last_run_only and jobs.unknown_option(result.stderr) then
 				log.all_runs = true
 				return query(false)
 			end
-			log.loading = false
+			done()
 			if result.status ~= 0 then
 				log.problem = jobs.first_lines(result.stderr, 3)
 				if log.problem == "" then
@@ -352,7 +408,7 @@ local function load_log(state: State, unit: string)
 			state.cx:render()
 		end)
 		if err then
-			log.loading = false
+			done()
 			log.problem = err
 		end
 	end
@@ -529,13 +585,13 @@ local function dock_view(state: State, list: { Job }): Node
 	end
 	local confirm = state.confirm
 	if confirm and tern.now() - confirm.at <= CONFIRM_MS then
-		table.insert(lines, ui.text({ ui.span("Press s again to start " .. confirm.unit .. " now", "warning") }))
+		table.insert(lines, ui.text({ ui.span("Press y to start " .. confirm.unit .. " now", "warning") }))
 	elseif state.note then
 		table.insert(lines, ui.text({ ui.span(state.note.text, state.note.tone) }))
 	end
 	table.insert(
 		lines,
-		ui.text({ ui.span("↑↓ move  ⏎ log  s twice: start now  r refresh  esc close log", "dim") })
+		ui.text({ ui.span("↑↓ move  ⏎ log  s then y: start now  r refresh  esc close log", "dim") })
 	)
 	return ui.col({ ui.lines(lines) })
 end
@@ -570,15 +626,17 @@ local function toggle_log(state: State)
 	end
 end
 
+-- The start waiting for its `y`, if it is still the selected job's and fresh.
+local function asked(state: State): Job?
+	local job = selected(state)
+	local c = state.confirm
+	return if job and c and c.unit == job.unit and tern.now() - c.at <= CONFIRM_MS then job else nil
+end
+
+-- Asks for a `y`, not a second `s`: a held key arrives as repeated presses.
 local function ask_start(state: State)
 	local job = selected(state)
-	if not job then
-		return
-	end
-	local c = state.confirm
-	if c and c.unit == job.unit and tern.now() - c.at <= CONFIRM_MS then
-		state.confirm = nil
-		start(state, job)
+	if not job or asked(state) then
 		return
 	end
 	local ask = { unit = job.unit, at = tern.now() }
@@ -590,6 +648,16 @@ local function ask_start(state: State)
 			state.cx:render()
 		end
 	end)
+end
+
+local function confirm_start(state: State): boolean
+	local job = asked(state)
+	if not job then
+		return false
+	end
+	state.confirm = nil
+	start(state, job)
+	return true
 end
 
 local function refresh_now(state: State)
@@ -607,10 +675,13 @@ tern.block.define("list", {
 			since = tern.now(),
 			cursor = if type(saved) == "table" and type(saved.cursor) == "string" then saved.cursor else nil,
 			log = nil,
+			reading = nil,
 			confirm = nil,
 			note = nil,
+			status = nil,
 		}
 		blocks[cx.pane] = state
+		show_status(state)
 		if type(saved) == "table" and type(saved.log) == "string" then
 			load_log(state, saved.log)
 		end
@@ -670,6 +741,8 @@ tern.block.define("list", {
 			state.confirm = nil
 		elseif k == "s" then
 			ask_start(state)
+		elseif k == "y" then
+			return confirm_start(state)
 		elseif k == "r" then
 			refresh_now(state)
 		else

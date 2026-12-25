@@ -15,8 +15,8 @@ jobs:
       LUAU_VERSION: "0.743"
       LUAU_LSP_VERSION: "1.70.1"
       STYLUA_VERSION: "2.6.0"
-      # stencil-hq/tern-sdk commit whose plugins/tern.d.luau matches Tern 0.9.5.
-      TERN_SDK_REF: ccdb4b8266c638ed53736aa813d0a1dd2f81b1ec
+      # stencil-hq/tern-sdk commit whose plugins/tern.d.luau has `cx:status`.
+      TERN_SDK_REF: c59770691d5214e402ac8e0bd4cfd85d10f4e925
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +36,7 @@ jobs:
           99d45afb4afaee00ba631c526c8e8c76c67b60f6f119953ce6409be6d6953663  luau-ubuntu.zip
           1a2ea1ae4f98f8946cefd970a4b54853e11ab4775e6932faa7f60cf920346567  luau-lsp-linux-x86_64.zip
           a485f72bbfa22e4642e77a84b5edc2611a5cab7477b34e2e709dd8f78e919895  stylua-linux-x86_64.zip
-          9de89a72134645d64ea6adf595691b04a24ab6aae3f9f90ecd89a0bb79c4e95e  tern.d.luau
+          1348d3668663ac0f6c1299e9bd1453bc238684e5a809b9e1e2b4c700bd1f769d  tern.d.luau
           EOF
           unzip -oq luau-ubuntu.zip
           unzip -oq luau-lsp-linux-x86_64.zip
