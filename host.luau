@@ -9,7 +9,7 @@
 -- while no window shows it.
 --
 -- Keys: ↑/↓ (or k/j) move, Home/End jump, Enter (or l) shows or hides the
--- selected job's last-run log, s twice starts the job now, r refreshes, Esc
+-- selected job's last-run log, s then y starts the job now, r refreshes, Esc
 -- closes the log.
 --
 -- Everything runs as argv (no shell): `systemctl --user` list-timers,
@@ -558,13 +558,13 @@ local function dock_view(state: State, list: { Job }): Node
 	end
 	local confirm = state.confirm
 	if confirm and tern.now() - confirm.at <= CONFIRM_MS then
-		table.insert(lines, ui.text({ ui.span("Press s again to start " .. confirm.unit .. " now", "warning") }))
+		table.insert(lines, ui.text({ ui.span("Press y to start " .. confirm.unit .. " now", "warning") }))
 	elseif state.note then
 		table.insert(lines, ui.text({ ui.span(state.note.text, state.note.tone) }))
 	end
 	table.insert(
 		lines,
-		ui.text({ ui.span("↑↓ move  ⏎ log  s twice: start now  r refresh  esc close log", "dim") })
+		ui.text({ ui.span("↑↓ move  ⏎ log  s then y: start now  r refresh  esc close log", "dim") })
 	)
 	return ui.col({ ui.lines(lines) })
 end
@@ -599,15 +599,17 @@ local function toggle_log(state: State)
 	end
 end
 
+-- The start waiting for its `y`, if it is still the selected job's and fresh.
+local function asked(state: State): Job?
+	local job = selected(state)
+	local c = state.confirm
+	return if job and c and c.unit == job.unit and tern.now() - c.at <= CONFIRM_MS then job else nil
+end
+
+-- Asks for a `y`, not a second `s`: a held key arrives as repeated presses.
 local function ask_start(state: State)
 	local job = selected(state)
-	if not job then
-		return
-	end
-	local c = state.confirm
-	if c and c.unit == job.unit and tern.now() - c.at <= CONFIRM_MS then
-		state.confirm = nil
-		start(state, job)
+	if not job or asked(state) then
 		return
 	end
 	local ask = { unit = job.unit, at = tern.now() }
@@ -619,6 +621,16 @@ local function ask_start(state: State)
 			state.cx:render()
 		end
 	end)
+end
+
+local function confirm_start(state: State): boolean
+	local job = asked(state)
+	if not job then
+		return false
+	end
+	state.confirm = nil
+	start(state, job)
+	return true
 end
 
 local function refresh_now(state: State)
@@ -700,6 +712,8 @@ tern.block.define("list", {
 			state.confirm = nil
 		elseif k == "s" then
 			ask_start(state)
+		elseif k == "y" then
+			return confirm_start(state)
 		elseif k == "r" then
 			refresh_now(state)
 		else
